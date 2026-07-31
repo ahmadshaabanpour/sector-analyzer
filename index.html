@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sector Analyzer Pro - Cell Scan</title>
+    <!-- موتور هوشمند Tesseract OCR -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background-color: #121212; color: #ffffff;
+            margin: 0; padding: 0;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        header {
+            width: 100%; padding: 14px 0; background: #1f1f1f;
+            text-align: center; font-weight: bold; font-size: 1.1rem;
+            border-bottom: 2px solid #333;
+        }
+        .controls { margin: 12px 0; display: flex; gap: 12px; }
+        button {
+            padding: 10px 20px; font-size: 0.95rem; border: none;
+            border-radius: 8px; cursor: pointer; font-weight: bold; transition: 0.2s;
+        }
+        .mode-btn { background-color: #333; color: white; }
+        .mode-btn.active { background-color: #00E676; color: #000; }
+        .capture-btn {
+            background-color: #2196F3; color: white; padding: 14px 28px;
+            font-size: 1.1rem; margin: 15px 0; width: 85%; max-width: 400px;
+            box-shadow: 0 4px 12px rgba(33, 150, 243, 0.4);
+        }
+        .capture-btn:disabled { background-color: #555; opacity: 0.7; }
+
+        .camera-container {
+            position: relative; width: 92vw; max-width: 420px;
+            aspect-ratio: 1 / 1; background: #000; border-radius: 12px;
+            overflow: hidden; border: 2px solid #00E676;
+        }
+        video, #overlayCanvas {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;
+        }
+
+        /* دیالوگ نمایش نتایج */
+        #resultsModal {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.92); z-index: 100;
+            justify-content: center; align-items: center; padding: 10px;
+        }
+        .modal-content {
+            background: #1e1e1e; padding: 18px; border-radius: 14px;
+            width: 100%; max-width: 450px; max-height: 90vh;
+            overflow-y: auto; text-align: right; border: 1px solid #444;
+        }
+        .sector-group {
+            background: #2a2a2a; padding: 10px; border-radius: 8px; margin-bottom: 12px;
+        }
+        .sector-title {
+            color: #FFC107; font-weight: bold; margin-bottom: 8px;
+            border-bottom: 1px solid #444; padding-bottom: 4px; font-size: 0.95rem;
+        }
+        .sector-row {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 6px 0; border-bottom: 1px solid #333; font-size: 0.88rem;
+        }
+        .sector-row input {
+            width: 110px; background: #121212; border: 1px solid #555;
+            color: #00E676; text-align: center; border-radius: 4px; padding: 4px;
+            font-weight: bold;
+        }
+        .status {
+            font-size: 0.9rem; color: #FFD54F; margin: 6px; min-height: 22px; text-align: center;
+        }
+       
+        /* نمایش توری ۶۴ خانه‌ای نتایج */
+        .grid-preview {
+            display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px;
+            background: #444; padding: 2px; border-radius: 6px; margin: 10px 0;
+        }
+        .cell-box {
+            background: #121212; aspect-ratio: 1; display: flex;
+            flex-direction: column; align-items: center; justify-content: center;
+            font-size: 0.65rem; color: #aaa; border: 1px solid #222;
+        }
+        .cell-box span.val { color: #00E676; font-weight: bold; font-size: 0.85rem; }
+    </style>
+</head>
+<body>
+
+    <header>Sector Analyzer Pro (اسکن خانه‌ای)</header>
+
+    <div class="controls">
+        <button id="btnRight" class="mode-btn active" onclick="setMode('RIGHT')">حالت راست (Right)</button>
+        <button id="btnLeft" class="mode-btn" onclick="setMode('LEFT')">حالت چپ (Left)</button>
+    </div>
+
+    <div class="camera-container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="overlayCanvas"></canvas>
+    </div>
+
+    <button id="captureBtn" class="capture-btn" onclick="captureAndCalculate()">ثبت تصویر و پردازش تفکیک‌شده</button>
+    <div id="status" class="status"></div>
+
+    <!-- دیالوگ نمایش و ویرایش نتایج -->
+    <div id="resultsModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0; color:#00E676; text-align:center;">نتایج اسکن ۶۴ خانه</h3>
+           
+            <p style="font-size: 0.8rem; color: #aaa; text-align:center;">نمای خانه‌ها (شماره خانه : عدد خوانده شده):</p>
+            <div id="gridPreview" class="grid-preview"></div>
+
+            <h4 style="margin: 15px 0 5px 0;">میانگین سکتورها (قابل ویرایش):</h4>
+            <div id="sectorsContainer"></div>
+
+            <button onclick="closeModal()" style="background:#f44336; color:white; width:100%; margin-top:12px;">بستن</button>
+        </div>
+    </div>
+
+    <script>
+        let currentMode = 'RIGHT';
+        const video = document.getElementById('webcam');
+        const overlayCanvas = document.getElementById('overlayCanvas');
+        const ctx = overlayCanvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+
+        const sectorMappingRight = {
+            'Superior 1': [28, 29, 30],
+            'Superior 2': [20, 21, 22, 23],
+            'Superior 3': [18, 19, 25, 26, 27],
+            'Superior 4': [3, 4, 10, 11, 12, 13],
+            'Superior 5': [5, 6, 14, 15, 16],
+            'Inferior 1': [36, 37, 38],
+            'Inferior 2': [44, 45, 46, 47],
+            'Inferior 3': [33, 34, 35, 42, 43],
+            'Inferior 4': [50, 51, 52, 53, 59, 60],
+            'Inferior 5': [54, 55, 56, 61, 62]
+        };
+
+        const sectorMappingLeft = {
+            'Superior 1': [27, 28, 29],
+            'Superior 2': [18, 19, 20, 21],
+            'Superior 3': [22, 23, 30, 31, 32],
+            'Superior 4': [5, 6, 12, 13, 14, 15],
+            'Superior 5': [3, 4, 9, 10, 11],
+            'Inferior 1': [35, 36, 37],
+            'Inferior 2': [42, 43, 44, 45],
+            'Inferior 3': [38, 39, 40, 46, 47],
+            'Inferior 4': [52, 53, 54, 55, 61, 62],
+            'Inferior 5': [49, 50, 51, 59, 60]
+        };
+
+        let cellValues = {}; // ذخیره عدد مجزای هر خانه از ۱ تا ۶۴
+
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+                });
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    resizeCanvas();
+                    drawOverlay();
+                };
+            } catch (err) {
+                alert('خطا در دسترسی به دوربین: ' + err.message);
+            }
+        }
+
+        function resizeCanvas() {
+            const rect = video.getBoundingClientRect();
+            overlayCanvas.width = rect.width;
+            overlayCanvas.height = rect.height;
+        }
+
+        function setMode(mode) {
+            currentMode = mode;
+            document.getElementById('btnRight').classList.toggle('active', mode === 'RIGHT');
+            document.getElementById('btnLeft').classList.toggle('active', mode === 'LEFT');
+            drawOverlay();
+        }
+
+        function drawOverlay() {
+            const w = overlayCanvas.width;
+            const h = overlayCanvas.height;
+            const cellW = w / 8;
+            const cellH = h / 8;
+
+            ctx.clearRect(0, 0, w, h);
+
+            // رسم گرید 8x8
+            ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+            ctx.lineWidth = 1;
+            for (let i = 0; i <= 8; i++) {
+                ctx.beginPath(); ctx.moveTo(i * cellW, 0); ctx.lineTo(i * cellW, h); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(0, i * cellH); ctx.lineTo(w, i * cellH); ctx.stroke();
+            }
+
+            // خطوط محور اصلی
+            ctx.strokeStyle = '#FF3D00'; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(0, 4 * cellH); ctx.lineTo(w, 4 * cellH); ctx.stroke();
+
+            ctx.strokeStyle = '#00E676'; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(4 * cellW, 0); ctx.lineTo(4 * cellW, h); ctx.stroke();
+        }
+
+        function getSectorNameByCell(cellNum) {
+            const mapping = currentMode === 'RIGHT' ? sectorMappingRight : sectorMappingLeft;
+            for (const [sectorName, cells] of Object.entries(mapping)) {
+                if (cells.includes(cellNum)) return sectorName;
+            }
+            return 'OUTSIDE';
+        }
+
+        async function captureAndCalculate() {
+            const captureBtn = document.getElementById('captureBtn');
+            captureBtn.disabled = true;
+            cellValues = {};
+
+            // ۱. برش ۱:۱ از مرکز ویدیوی دوربین
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            const cropSize = Math.min(vw, vh);
+            const sx = (vw - cropSize) / 2;
+            const sy = (vh - cropSize) / 2;
+
+            const fullSquareCanvas = document.createElement('canvas');
+            fullSquareCanvas.width = cropSize;
+            fullSquareCanvas.height = cropSize;
+            const fCtx = fullSquareCanvas.getContext('2d');
+            fCtx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, cropSize, cropSize);
+
+            const cellW = cropSize / 8;
+            const cellH = cropSize / 8;
+
+            // ایجاد کارگر OCR
+            const worker = await Tesseract.createWorker('eng');
+            await worker.setParameters({
+                tessedit_char_whitelist: '0123456789.',
+                tessedit_pageseg_mode: '7' // حالت اسکن یک سطر/عدد مجزا
+            });
+
+            // بوم کوچک برای اسکن تک‌تک خانه‌ها
+            const cellCanvas = document.createElement('canvas');
+            const cCtx = cellCanvas.getContext('2d');
+            const targetSize = 100; // اندازه استاندارد شده برای افزایش دقت OCR
+            cellCanvas.width = targetSize;
+            cellCanvas.height = targetSize;
+
+            const marginPct = 0.15; // ۱۵٪ حاشیه داخلی برای حذف خطوط توری گرید
+
+            // اسکن خانه‌ها
+            for (let row = 0; row < 8; row++) {
+                for (let col = 0; col < 8; col++) {
+                    const cellNum = (row * 8) + col + 1;
+                    const sector = getSectorNameByCell(cellNum);
+
+                    // اگر خانه جزو سکتورها نبود اسکن نکن تا سرعت بالا برود
+                    if (sector === 'OUTSIDE') continue;
+
+                    statusDiv.innerText = `در حال اسکن مجزای خانه ${cellNum} از ۶۴...`;
+
+                    // مختصات با اعمال حاشیه داخلی (حذف خطوط)
+                    const cellX = (col * cellW) + (cellW * marginPct);
+                    const cellY = (row * cellH) + (cellH * marginPct);
+                    const cellWidth = cellW * (1 - 2 * marginPct);
+                    const cellHeight = cellH * (1 - 2 * marginPct);
+
+                    cCtx.clearRect(0, 0, targetSize, targetSize);
+                    cCtx.drawImage(
+                        fullSquareCanvas,
+                        cellX, cellY, cellWidth, cellHeight,
+                        0, 0, targetSize, targetSize
+                    );
+
+                    // تشخیص عدد در این خانه کوچک
+                    const ret = await worker.recognize(cellCanvas);
+                    const cleanText = ret.data.text.replace(/[^0-9.]/g, '').trim();
+                   
+                    if (cleanText !== '') {
+                        const num = parseFloat(cleanText);
+                        if (!isNaN(num)) {
+                            cellValues[cellNum] = num;
+                        }
+                    }
+                }
+            }
+
+            await worker.terminate();
+            statusDiv.innerText = "";
+            captureBtn.disabled = false;
+
+            renderModalResults();
+        }
+
+        function renderModalResults() {
+            // ۱. رندر توری ۶۴ خانه‌ای
+            const gridPreview = document.getElementById('gridPreview');
+            gridPreview.innerHTML = "";
+            for (let i = 1; i <= 64; i++) {
+                const val = cellValues[i] !== undefined ? cellValues[i] : "-";
+                gridPreview.innerHTML += `
+                    <div class="cell-box">
+                        <div>${i}</div>
+                        <span class="val">${val}</span>
+                    </div>
+                `;
+            }
+
+            // ۲. محاسبه میانگین سکتورها
+            const mapping = currentMode === 'RIGHT' ? sectorMappingRight : sectorMappingLeft;
+            const container = document.getElementById('sectorsContainer');
+            container.innerHTML = "";
+
+            const renderGroup = (title, sectors) => {
+                let html = `<div class="sector-group"><div class="sector-title">${title}</div>`;
+                sectors.forEach(sec => {
+                    const cellsInSector = mapping[sec] || [];
+                    const foundNums = [];
+                    cellsInSector.forEach(c => {
+                        if (cellValues[c] !== undefined) foundNums.push(cellValues[c]);
+                    });
+
+                    const valStr = foundNums.join(', ');
+                    const avg = foundNums.length > 0 ? (foundNums.reduce((a,b)=>a+b,0) / foundNums.length).toFixed(2) : "0.00";
+
+                    html += `
+                        <div class="sector-row">
+                            <div><b>${sec}:</b> <span id="avg_${sec}" style="color:#00E676;">${avg}</span></div>
+                            <div>
+                                <span style="font-size:0.7rem; color:#aaa;">اعداد: </span>
+                                <input type="text" id="input_${sec}" value="${valStr}" onchange="updateSectorManual('${sec}')" placeholder="کاما بگذارید">
+                            </div>
+                        </div>
+                    `;
+                });
+                html += `</div>`;
+                return html;
+            };
+
+            const supSectors = ['Superior 1', 'Superior 2', 'Superior 3', 'Superior 4', 'Superior 5'];
+            const infSectors = ['Inferior 1', 'Inferior 2', 'Inferior 3', 'Inferior 4', 'Inferior 5'];
+
+            container.innerHTML += renderGroup("سکتورهای بالایی (Superior)", supSectors);
+            container.innerHTML += renderGroup("سکتورهای پایینی (Inferior)", infSectors);
+
+            document.getElementById('resultsModal').style.display = 'flex';
+        }
+
+        function updateSectorManual(sec) {
+            const inputVal = document.getElementById(`input_${sec}`).value;
+            const parts = inputVal.split(',').map(p => parseFloat(p.trim())).filter(n => !isNaN(n));
+            const avg = parts.length > 0 ? (parts.reduce((a,b)=>a+b,0) / parts.length).toFixed(2) : "0.00";
+            document.getElementById(`avg_${sec}`).innerText = avg;
+        }
+
+        function closeModal() {
+            document.getElementById('resultsModal').style.display = 'none';
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        window.onload = initCamera;
+    </script>
+</body>
+</html>
